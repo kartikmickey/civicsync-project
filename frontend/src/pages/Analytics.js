@@ -8,6 +8,8 @@ import {
 import { analyticsAPI } from '../utils/api';
 import { COLORS } from '../utils/constants';
 import { getCategoryColor, timeSince } from '../utils/helpers';
+import AIInsights from '../components/common/AIInsights';
+import { AnalyticsSkeleton } from '../components/common/Skeleton';
 
 export default function Analytics() {
   const [analyticsData, setAnalyticsData] = useState(null);
@@ -33,11 +35,7 @@ export default function Analytics() {
   };
 
   if (loading) {
-    return (
-      <div className="flex justify-center py-12">
-        <div className="animate-spin rounded-full h-12 w-12 border-4 border-blue-600 border-t-transparent"></div>
-      </div>
-    );
+    return <AnalyticsSkeleton />;
   }
 
   if (!analyticsData) return null;
@@ -64,8 +62,10 @@ export default function Analytics() {
         </button>
       </div>
 
+      <AIInsights />
+
       {/* Summary Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
         <SummaryCard
           title="Total Issues"
           value={analyticsData.totalIssues}

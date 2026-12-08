@@ -13,17 +13,21 @@ function Header({ user, onLogout }) {
             </div>
             <div>
               <h1 className="text-xl font-bold text-gray-900">CivicSync</h1>
-              <p className="text-xs text-gray-500">Community Issue Tracker</p>
+              <p className="text-xs text-gray-500 hidden sm:block">Community Issue Tracker</p>
             </div>
           </div>
           
           <div className="flex items-center space-x-4">
-            <div className="text-right">
-              <p className="text-sm font-medium text-gray-900">{user.name}</p>
+            <div className="text-right hidden md:block">
+              <p className="text-sm font-medium text-gray-900">
+                {user.name}
+                {user.role === "admin" && <span className="ml-2 text-xs bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full">Admin</span>}
+              </p>
               <p className="text-xs text-gray-500">{user.email}</p>
             </div>
             <button
               onClick={onLogout}
+              aria-label="Log out"
               className="flex items-center space-x-2 text-gray-600 hover:text-red-600 transition p-2 rounded-lg hover:bg-gray-100"
             >
               <LogOut className="h-5 w-5" />

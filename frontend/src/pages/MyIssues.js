@@ -4,11 +4,18 @@ import { FileText, Edit, Trash2, MapPin, Vote, Calendar } from "lucide-react";
 import { issuesAPI } from "../utils/api";
 import { timeSince, getCategoryColor, getStatusColor } from "../utils/helpers";
 import EditIssueModal from "../components/issues/EditIssueModal";
+import { imageSrc } from "../utils/constants";
+import ReviewBanner from "../components/issues/ReviewBanner";
+import { IssueListSkeleton } from "../components/common/Skeleton";
+import ConfirmDialog from "../components/common/ConfirmDialog";
 
 export default function MyIssues({ user, showNotification }) {
   const [issues, setIssues] = useState([]);
   const [loading, setLoading] = useState(true);
   const [editingIssue, setEditingIssue] = useState(null);
+  const [confirmDelete, setConfirmDelete] = useState(null); // issue awaiting confirmation
+  const [deletingId, setDeletingId] = useState(null); // request in flight
+  const [leavingId, setLeavingId] = useState(null); // fading out after success
 
   useEffect(() => {
     fetchMyIssues();
@@ -30,14 +37,19 @@ export default function MyIssues({ user, showNotification }) {
     }
   };
 
-  const handleDelete = async (issueId) => {
-    if (!window.confirm("Are you sure you want to delete this issue?")) return;
-
+  const handleDelete = async () => {
+    const issueId = confirmDelete.id;
+    setDeletingId(issueId);
     try {
       const response = await issuesAPI.delete(issueId);
 
       if (response.ok) {
-        setIssues(issues.filter((issue) => issue.id !== issueId));
+        setConfirmDelete(null);
+        setLeavingId(issueId); // fade the card out, then remove it
+        setTimeout(() => {
+          setIssues((list) => list.filter((issue) => issue.id !== issueId));
+          setLeavingId(null);
+        }, 300);
         showNotification("Issue deleted successfully");
       } else {
         const error = await response.json();
@@ -46,33 +58,13 @@ export default function MyIssues({ user, showNotification }) {
     } catch (error) {
       console.error("Failed to delete issue:", error);
       showNotification("Failed to delete issue", "error");
-    }
-  };
-
-  const handleStatusChange = async (issueId, newStatus) => {
-    try {
-      const response = await issuesAPI.updateStatus(issueId, newStatus);
-
-      if (response.ok) {
-        setIssues(
-          issues.map((issue) =>
-            issue.id === issueId ? { ...issue, status: newStatus } : issue
-          )
-        );
-        showNotification("Status updated successfully");
-      }
-    } catch (error) {
-      console.error("Failed to update status:", error);
-      showNotification("Failed to update status", "error");
+    } finally {
+      setDeletingId(null);
     }
   };
 
   if (loading) {
-    return (
-      <div className="flex justify-center py-12">
-        <div className="animate-spin rounded-full h-12 w-12 border-4 border-blue-600 border-t-transparent"></div>
-      </div>
-    );
+    return <IssueListSkeleton count={2} />;
   }
 
   return (
@@ -99,7 +91,10 @@ export default function MyIssues({ user, showNotification }) {
       ) : (
         <div className="grid gap-4">
           {issues.map((issue) => (
-            <div key={issue.id} className="bg-white rounded-xl shadow-sm p-6">
+            <div
+              key={issue.id}
+              className={`bg-white rounded-xl shadow-sm p-6 transition-all duration-300 ${leavingId === issue.id ? "opacity-0 scale-95" : ""}`}
+            >
               <div className="flex justify-between items-start mb-4">
                 <div className="flex-1">
                   <h3 className="text-lg font-semibold text-gray-900 mb-1">
@@ -125,7 +120,7 @@ export default function MyIssues({ user, showNotification }) {
                         <Edit className="h-4 w-4" />
                       </button>
                       <button
-                        onClick={() => handleDelete(issue.id)}
+                        onClick={() => setConfirmDelete(issue)}
                         className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition"
                         title="Delete issue"
                       >
@@ -136,6 +131,7 @@ export default function MyIssues({ user, showNotification }) {
                 </div>
               </div>
 
+              <ReviewBanner issue={issue} showReasons />
               <div className="flex items-center justify-between text-sm">
                 <div className="flex items-center space-x-4 text-gray-600">
                   <span
@@ -159,33 +155,12 @@ export default function MyIssues({ user, showNotification }) {
                   </span>
                 </div>
 
-                {/* Status change buttons (for demo purposes) */}
-                <div className="flex items-center space-x-2">
-                  <span className="text-xs text-gray-500 mr-2">
-                    Change status:
-                  </span>
-                  <button
-                    onClick={() => handleStatusChange(issue.id, "In Progress")}
-                    className="text-xs px-2 py-1 bg-blue-50 text-blue-600 rounded hover:bg-blue-100 transition"
-                    disabled={issue.status === "In Progress"}
-                  >
-                    In Progress
-                  </button>
-                  <button
-                    onClick={() => handleStatusChange(issue.id, "Resolved")}
-                    className="text-xs px-2 py-1 bg-green-50 text-green-600 rounded hover:bg-green-100 transition"
-                    disabled={issue.status === "Resolved"}
-                  >
-                    Resolved
-                  </button>
-                </div>
               </div>
 
               {issue.imageUrl && (
                 <div className="mt-4">
                   <img
-                    // src={`http://localhost:5001${issue.imageUrl}`}
-                    src={`https://civicsync-project.onrender.com${issue.imageUrl}`}
+                    src={imageSrc(issue.imageUrl)}
                     alt="Issue"
                     className="rounded-lg max-h-32 object-cover"
                   />
@@ -197,6 +172,15 @@ export default function MyIssues({ user, showNotification }) {
       )}
 
       {/* Edit Modal */}
+      <ConfirmDialog
+        open={Boolean(confirmDelete)}
+        title="Delete this issue?"
+        message={confirmDelete ? `"${confirmDelete.title}" and its photo will be permanently removed.` : ""}
+        busy={deletingId !== null}
+        onConfirm={handleDelete}
+        onCancel={() => setConfirmDelete(null)}
+      />
+
       {editingIssue && (
         <EditIssueModal
           issue={editingIssue}

@@ -1,0 +1,20 @@
+# dependencies
+node_modules/
+
+# secrets - never commit
+.env
+.env.*
+!.env.example
+
+# build output & caches
+build/
+.cache/
+*.log
+
+# user-uploaded images (stored in Cloudinary in production)
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# OS / editor
+.DS_Store
+.vscode/

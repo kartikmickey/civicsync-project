@@ -2,7 +2,7 @@
 import React, { useState } from "react";
 import { MapPin, AlertCircle, XCircle } from "lucide-react";
 import { authAPI } from "../../utils/api";
-import { DEMO_CREDENTIALS } from "../../utils/constants";
+import { DEMO_CREDENTIALS, DEMO_ADMIN } from "../../utils/constants";
 
 function AuthPage({ onLogin }) {
   const [isLogin, setIsLogin] = useState(true);
@@ -51,6 +51,11 @@ function AuthPage({ onLogin }) {
     }
   };
 
+  const fillAdminCredentials = () => {
+    setFormData({ ...DEMO_ADMIN, name: "" });
+    setIsLogin(true);
+  };
+
   const fillDemoCredentials = () => {
     setFormData({
       ...DEMO_CREDENTIALS,
@@ -89,6 +94,12 @@ function AuthPage({ onLogin }) {
                   className="mt-2 text-xs bg-blue-600 text-white px-3 py-1 rounded hover:bg-blue-700 transition"
                 >
                   Use Demo Account
+                </button>
+                <button
+                  onClick={fillAdminCredentials}
+                  className="mt-2 ml-2 text-xs bg-purple-600 text-white px-3 py-1 rounded hover:bg-purple-700 transition"
+                >
+                  Use Demo Admin
                 </button>
               </div>
               <button

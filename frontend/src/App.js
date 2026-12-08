@@ -16,16 +16,25 @@ import ReportIssue from "./pages/ReportIssue";
 import MyIssues from "./pages/MyIssues";
 import Analytics from "./pages/Analytics";
 import MapView from "./pages/MapView";
+import Admin from "./pages/Admin";
 
 export default function App() {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
   const [activeView, setActiveView] = useState("feed");
   const [notification, setNotification] = useState(null);
+  const [slowStart, setSlowStart] = useState(false);
 
   useEffect(() => {
     checkAuth();
   }, []);
+
+  // If the first request takes a while (sleeping free server), say so instead of looking frozen
+  useEffect(() => {
+    if (!loading) return undefined;
+    const t = setTimeout(() => setSlowStart(true), 4000);
+    return () => clearTimeout(t);
+  }, [loading]);
 
   const checkAuth = async () => {
     const token = localStorage.getItem("token");
@@ -64,10 +73,16 @@ export default function App() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 to-indigo-100">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-16 w-16 border-4 border-blue-600 border-t-transparent mx-auto"></div>
-          <p className="mt-4 text-gray-600 font-medium">Loading CivicSync...</p>
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 to-indigo-100 p-6">
+        <div className="text-center" role="status" aria-live="polite">
+          <img src="/logo192.png" alt="" className="splash-logo h-20 w-20 rounded-2xl mx-auto shadow-xl" />
+          <h1 className="mt-4 text-2xl font-bold text-gray-900">CivicSync</h1>
+          <div className="skeleton h-2 w-40 mx-auto mt-5 rounded-full" style={{ background: "#c7d2fe" }} aria-hidden="true" />
+          <p className="mt-4 text-sm text-gray-600">
+            {slowStart
+              ? "Waking up the server - the free hosting plan can take up to 30 seconds. Thanks for waiting!"
+              : "Loading your community..."}
+          </p>
         </div>
       </div>
     );
@@ -80,10 +95,10 @@ export default function App() {
   return (
     <div className="min-h-screen bg-gray-50">
       <Header user={user} onLogout={handleLogout} />
-      <Navigation activeView={activeView} setActiveView={setActiveView} />
+      <Navigation activeView={activeView} setActiveView={setActiveView} isAdmin={user.role === "admin"} />
       <Notification notification={notification} />
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-8 pb-24 sm:pb-8">
         {activeView === "feed" && (
           <IssueFeed user={user} showNotification={showNotification} />
         )}
@@ -101,6 +116,9 @@ export default function App() {
         )}
         {activeView === "analytics" && <Analytics />}
         {activeView === "map" && <MapView />}
+        {activeView === "admin" && user.role === "admin" && (
+          <Admin showNotification={showNotification} />
+        )}
       </main>
     </div>
   );

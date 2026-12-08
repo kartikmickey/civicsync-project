@@ -84,22 +84,33 @@ export const issuesAPI = {
     return response;
   },
 
-  vote: async (id) => {
+  // type: "support" (default) | "dispute" (needs a reason from the server's list)
+  vote: async (id, type = 'support', reason = null) => {
     const response = await fetch(`${API_URL}/issues/${id}/vote`, {
       method: 'POST',
+      headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type, reason })
+    });
+    return response;
+  },
+
+  unvote: async (id) => {
+    const response = await fetch(`${API_URL}/issues/${id}/vote`, {
+      method: 'DELETE',
       headers: getAuthHeaders()
     });
     return response;
   },
 
-  updateStatus: async (id, status) => {
+  // Admin only (server enforces it)
+  updateStatus: async (id, status, note = '') => {
     const response = await fetch(`${API_URL}/issues/${id}/status`, {
       method: 'PATCH',
       headers: {
         ...getAuthHeaders(),
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ status })
+      body: JSON.stringify({ status, note })
     });
     return response;
   }
@@ -113,4 +124,28 @@ export const analyticsAPI = {
     });
     return response;
   }
+};
+
+// AI APIs
+const jsonPost = (path, body) =>
+  fetch(`${API_URL}${path}`, {
+    method: 'POST',
+    headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+
+export const aiAPI = {
+  analyze: (draft) => jsonPost('/ai/analyze', draft),
+  duplicates: (draft) => jsonPost('/ai/duplicates', draft),
+  insights: () => fetch(`${API_URL}/ai/insights`, { headers: getAuthHeaders() })
+};
+
+
+// Admin APIs (the server rejects non-admins with 403)
+export const adminAPI = {
+  reviewQueue: () => fetch(`${API_URL}/admin/review-queue`, { headers: getAuthHeaders() }),
+  dismissDisputes: (id) =>
+    fetch(`${API_URL}/admin/issues/${id}/dismiss-disputes`, { method: 'POST', headers: getAuthHeaders() }),
+  removeIssue: (id) =>
+    fetch(`${API_URL}/admin/issues/${id}`, { method: 'DELETE', headers: getAuthHeaders() })
 };

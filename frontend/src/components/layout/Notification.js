@@ -6,7 +6,7 @@ import { CheckCircle, XCircle } from 'lucide-react';
   if (!notification) return null;
 
   return (
-    <div className={`fixed top-20 right-4 z-50 p-4 rounded-lg shadow-lg transition-all transform ${
+    <div role="status" aria-live="polite" className={`fixed top-20 left-4 sm:left-auto right-4 z-50 p-4 rounded-lg shadow-lg transition-all transform ${
       notification.type === 'success' ? 'bg-green-500' : 'bg-red-500'
     } text-white`}>
       <p className="flex items-center">

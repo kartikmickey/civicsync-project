@@ -10,6 +10,7 @@ import {
 import { issuesAPI } from "../utils/api";
 import { CATEGORIES, STATUSES } from "../utils/constants";
 import IssueCard from "../components/issues/IssueCard";
+import { IssueListSkeleton } from "../components/common/Skeleton";
 import IssueDetailModal from "../components/issues/IssueDetailModal";
 
 export default function IssueFeed({ user, showNotification }) {
@@ -19,7 +20,7 @@ export default function IssueFeed({ user, showNotification }) {
     search: "",
     category: "all",
     status: "all",
-    sortBy: "newest",
+    sortBy: "priority",
   });
   const [pagination, setPagination] = useState({
     currentPage: 1,
@@ -60,28 +61,31 @@ export default function IssueFeed({ user, showNotification }) {
     }
   };
 
-  const handleVote = async (issueId) => {
-    try {
-      const response = await issuesAPI.vote(issueId);
+  // Merge the server's authoritative vote state into the list (counts, my vote, review flag, priority)
+  const mergeVoteState = (issueId, patch) =>
+    setIssues((list) => list.map((i) => (i.id === issueId ? { ...i, ...patch } : i)));
 
+  const sendVote = async (issueId, call, okMessage) => {
+    try {
+      const response = await call();
+      const data = await response.json();
       if (response.ok) {
-        setIssues(
-          issues.map((issue) =>
-            issue.id === issueId
-              ? { ...issue, voteCount: issue.voteCount + 1, hasVoted: true }
-              : issue
-          )
-        );
-        showNotification("Vote recorded successfully!");
+        const { message, ...state } = data;
+        mergeVoteState(issueId, state);
+        showNotification(okMessage);
       } else {
-        const error = await response.json();
-        showNotification(error.error || "Failed to vote", "error");
+        showNotification(data.error || "Failed to vote", "error");
       }
     } catch (error) {
       console.error("Failed to vote:", error);
       showNotification("Failed to vote", "error");
     }
   };
+
+  const handleVote = (id) => sendVote(id, () => issuesAPI.vote(id, "support"), "Thanks - support recorded!");
+  const handleDispute = (id, reason) =>
+    sendVote(id, () => issuesAPI.vote(id, "dispute", reason), "Dispute recorded. Thanks for keeping reports honest.");
+  const handleUnvote = (id) => sendVote(id, () => issuesAPI.unvote(id), "Vote removed");
 
   const handleFilterChange = (key, value) => {
     setFilters({ ...filters, [key]: value });
@@ -91,12 +95,12 @@ export default function IssueFeed({ user, showNotification }) {
   return (
     <div>
       {/* Filters Section */}
-      <div className="bg-white rounded-xl shadow-sm p-6 mb-6">
+      <div className="bg-white rounded-xl shadow-sm p-4 sm:p-6 mb-6">
         <h2 className="text-lg font-semibold text-gray-900 mb-4 flex items-center">
           <Filter className="h-5 w-5 mr-2" />
           Filter Issues
         </h2>
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">
               Search
@@ -159,6 +163,7 @@ export default function IssueFeed({ user, showNotification }) {
               className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
             >
               <option value="newest">Newest First</option>
+              <option value="priority">AI Priority</option>
               <option value="most-voted">Most Voted</option>
             </select>
           </div>
@@ -180,9 +185,7 @@ export default function IssueFeed({ user, showNotification }) {
 
       {/* Issues List */}
       {loading ? (
-        <div className="flex justify-center py-12">
-          <div className="animate-spin rounded-full h-12 w-12 border-4 border-blue-600 border-t-transparent"></div>
-        </div>
+        <IssueListSkeleton count={3} />
       ) : issues.length === 0 ? (
         <div className="bg-white rounded-xl shadow-sm p-12 text-center">
           <div className="text-gray-400 mb-4">
@@ -202,6 +205,8 @@ export default function IssueFeed({ user, showNotification }) {
               key={issue.id}
               issue={issue}
               onVote={handleVote}
+              onDispute={handleDispute}
+              onUnvote={handleUnvote}
               onViewDetails={() => setSelectedIssue(issue)}
             />
           ))}
@@ -283,9 +288,11 @@ export default function IssueFeed({ user, showNotification }) {
       {/* Issue Detail Modal */}
       {selectedIssue && (
         <IssueDetailModal
-          issue={selectedIssue}
+          issue={issues.find((i) => i.id === selectedIssue.id) || selectedIssue}
           onClose={() => setSelectedIssue(null)}
           onVote={handleVote}
+          onDispute={handleDispute}
+          onUnvote={handleUnvote}
         />
       )}
     </div>

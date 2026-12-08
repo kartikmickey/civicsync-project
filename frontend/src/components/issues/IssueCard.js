@@ -1,22 +1,25 @@
 // components/issues/IssueCard.js
 import React from "react";
 import { User, Calendar, MapPin, Vote, Camera, Eye } from "lucide-react";
+import PriorityBadge from "../common/PriorityBadge";
+import VoteBar from "./VoteBar";
+import ReviewBanner from "./ReviewBanner";
 import {
   timeSince,
   getCategoryColor,
   getStatusColor,
 } from "../../utils/helpers";
 
-function IssueCard({ issue, onVote, onViewDetails }) {
+function IssueCard({ issue, onVote, onDispute, onUnvote, onViewDetails }) {
   return (
-    <div className="bg-white rounded-xl shadow-sm hover:shadow-md transition-shadow duration-200 overflow-hidden">
-      <div className="p-6">
-        <div className="flex justify-between items-start mb-4">
+    <div className="bg-white rounded-xl shadow-sm hover:shadow-md transition-shadow duration-200">
+      <div className="p-4 sm:p-6">
+        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-start gap-3 mb-4">
           <div className="flex-1">
             <h3 className="text-lg font-semibold text-gray-900 mb-2">
               {issue.title}
             </h3>
-            <div className="flex items-center space-x-4 text-sm text-gray-600">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-gray-600">
               <span className="flex items-center">
                 <User className="h-4 w-4 mr-1" />
                 {issue.userName}
@@ -31,7 +34,8 @@ function IssueCard({ issue, onVote, onViewDetails }) {
               </span>
             </div>
           </div>
-          <div className="flex flex-col items-end space-y-2">
+          <div className="flex flex-row sm:flex-col sm:items-end flex-wrap gap-2">
+            <PriorityBadge priority={issue.priority} score={issue.priorityScore} />
             <span
               className={`px-3 py-1 rounded-full text-xs font-medium border ${getStatusColor(
                 issue.status
@@ -49,23 +53,12 @@ function IssueCard({ issue, onVote, onViewDetails }) {
           </div>
         </div>
 
+        <ReviewBanner issue={issue} />
         <p className="text-gray-700 mb-4 line-clamp-2">{issue.description}</p>
 
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <div className="flex items-center space-x-3">
-            <button
-              onClick={() => onVote(issue.id)}
-              disabled={issue.hasVoted}
-              className={`flex items-center space-x-2 px-4 py-2 rounded-lg transition font-medium ${
-                issue.hasVoted
-                  ? "bg-green-100 text-green-700 cursor-not-allowed"
-                  : "bg-blue-50 text-blue-600 hover:bg-blue-100"
-              }`}
-            >
-              <Vote className="h-4 w-4" />
-              <span>{issue.voteCount}</span>
-              <span>{issue.hasVoted ? "Voted" : "Vote"}</span>
-            </button>
+            <VoteBar issue={issue} onSupport={onVote} onDispute={onDispute} onRetract={onUnvote} />
 
             {issue.imageUrl && (
               <span className="flex items-center text-gray-500 text-sm">

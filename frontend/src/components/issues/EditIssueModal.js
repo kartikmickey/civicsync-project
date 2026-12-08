@@ -1,5 +1,6 @@
 // components/issues/EditIssueModal.js
 import React, { useState } from "react";
+import { Loader2 } from "lucide-react";
 import { issuesAPI } from "../../utils/api";
 import { CATEGORIES } from "../../utils/constants";
 
@@ -41,12 +42,12 @@ import { CATEGORIES } from "../../utils/constants";
 
   return (
     <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-      <div className="bg-white rounded-xl max-w-lg w-full">
+      <div className="bg-white rounded-xl max-w-lg w-full modal-panel">
         <div className="p-6 border-b">
           <h3 className="text-xl font-semibold text-gray-900">Edit Issue</h3>
         </div>
 
-        <div className="p-6 space-y-4">
+        <fieldset disabled={loading} className="p-4 sm:p-6 space-y-4 modal-body min-w-0 border-0 m-0">
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">
               Title
@@ -109,25 +110,27 @@ import { CATEGORIES } from "../../utils/constants";
           </div>
 
           {error && (
-            <div className="bg-red-50 text-red-600 p-3 rounded-lg text-sm">
+            <div className="bg-red-50 text-red-600 p-3 rounded-lg text-sm" role="alert">
               {error}
             </div>
           )}
-        </div>
+        </fieldset>
 
-        <div className="p-6 border-t flex justify-end space-x-3">
+        <div className="p-4 sm:p-6 border-t flex justify-end space-x-3 flex-shrink-0">
           <button
             onClick={onClose}
-            className="px-4 py-2 text-gray-600 hover:text-gray-900 transition"
+            disabled={loading}
+            className="px-4 py-2 text-gray-600 hover:text-gray-900 transition disabled:opacity-50"
           >
             Cancel
           </button>
           <button
             onClick={handleSubmit}
             disabled={loading}
-            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition disabled:opacity-50"
+            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition disabled:opacity-70 flex items-center"
           >
-            {loading ? "Updating..." : "Update Issue"}
+            {loading && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+            {loading ? "Saving..." : "Update Issue"}
           </button>
         </div>
       </div>

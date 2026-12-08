@@ -1,19 +1,33 @@
 // server.js - Complete Backend Server for CivicSync
+require('dotenv').config(); // loads backend/.env (PORT, GEMINI_API_KEY, ...)
 const express = require('express');
 const cors = require('cors');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const helmet = require('helmet');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
+const ai = require('./ai');
+const imageStore = require('./storage');
+const persist = require('./persist');
 
 const app = express();
-const PORT = process.env.PORT || 5001;
+const PORT = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || 'civicsync-secret-key-2024';
+if (!process.env.JWT_SECRET && process.env.NODE_ENV === 'production') {
+  console.warn('WARNING: JWT_SECRET is not set - tokens are signed with a publicly known default. Set it in production.');
+}
 
 // Middleware
-app.use(cors());
-app.use(express.json());
+app.set('trust proxy', 1); // correct client IPs behind Render's proxy (used by the login limiter)
+// cross-origin resource policy must allow the React app (another origin) to display /uploads images
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+// CORS_ORIGINS="https://my-app.vercel.app,http://localhost:4000" restricts who may call the API.
+// Unset = allow any origin (fine for local development).
+const allowedOrigins = (process.env.CORS_ORIGINS || '').split(',').map(o => o.trim()).filter(Boolean);
+app.use(cors(allowedOrigins.length ? { origin: allowedOrigins } : undefined));
+app.use(express.json({ limit: '100kb' }));
 app.use('/uploads', express.static('uploads'));
 
 // Create uploads directory if it doesn't exist
@@ -23,16 +37,8 @@ if (!fs.existsSync(uploadsDir)) {
   console.log('Created uploads directory');
 }
 
-// Configure multer for file uploads
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, 'uploads/');
-  },
-  filename: (req, file, cb) => {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    cb(null, uniqueSuffix + path.extname(file.originalname));
-  }
-});
+// Multer: memory storage for Cloudinary, disk storage otherwise (see storage.js)
+const storage = imageStore.multerStorage;
 
 const upload = multer({ 
   storage: storage,
@@ -156,8 +162,8 @@ const initializeSampleData = () => {
   console.log('Sample data initialized');
 };
 
-// Initialize sample data on startup
-initializeSampleData();
+
+const publicUser = (u) => ({ id: u.id, email: u.email, name: u.name, role: u.role || 'citizen' });
 
 // Middleware to verify JWT token
 const authenticateToken = (req, res, next) => {
@@ -177,6 +183,78 @@ const authenticateToken = (req, res, next) => {
   });
 };
 
+// Attach AI-derived fields (priority score/label) to an issue for API responses
+// History of an issue; issues created before history existed get a synthetic first entry
+const historyOf = (issue) =>
+  issue.history && issue.history.length
+    ? issue.history
+    : [{ status: 'Pending', event: 'reported', by: null, at: issue.createdAt, note: 'Issue reported' }];
+
+const DISPUTE_REASONS = ['Not a real issue', 'Already fixed', 'Duplicate report', 'Wrong location', 'Spam or inappropriate'];
+
+// Admin-only routes. The role is read from the database (not the token) so demoting an admin takes effect at once.
+const requireAdmin = (req, res, next) => {
+  const user = db.users.find(u => u.id === req.user.id);
+  if (!user || user.role !== 'admin') {
+    return res.status(403).json({ error: 'Admin access required' });
+  }
+  req.adminUser = user;
+  next();
+};
+
+// Brute-force protection for login: 10 failures per 15 minutes per IP + email
+const loginFailures = new Map();
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const loginKey = (req, email) => `${req.ip}|${String(email).toLowerCase()}`;
+const loginLocked = (req, email) => {
+  const hits = (loginFailures.get(loginKey(req, email)) || []).filter(t => Date.now() - t < LOGIN_WINDOW_MS);
+  loginFailures.set(loginKey(req, email), hits);
+  return hits.length >= 10;
+};
+const failLogin = (req, res, email) => {
+  const hits = loginFailures.get(loginKey(req, email)) || [];
+  hits.push(Date.now());
+  loginFailures.set(loginKey(req, email), hits);
+  return res.status(400).json({ error: 'Invalid email or password' });
+};
+
+// Attach AI priority + community-trust fields. `userId` adds the viewer's own vote state.
+const withPriority = (issue, userId) => {
+  const score = ai.priorityScore(issue);
+  const myVoteRec = userId ? db.votes.find(v => v.userId === userId && v.issueId === issue.id) : null;
+  const myVote = myVoteRec ? (myVoteRec.type || 'support') : null;
+  const disputeReasons = {};
+  db.votes.filter(v => v.issueId === issue.id && v.type === 'dispute').forEach(v => {
+    disputeReasons[v.reason] = (disputeReasons[v.reason] || 0) + 1;
+  });
+  return {
+    ...issue,
+    disputeCount: issue.disputeCount || 0,
+    history: historyOf(issue),
+    priorityScore: score,
+    priority: issue.status === 'Resolved' ? 'Low' : ai.priorityLabel(score),
+    needsReview: ai.isUnderReview(issue),
+    disputeReasons,
+    myVote,
+    hasVoted: myVote === 'support'
+  };
+};
+
+// Tiny in-memory rate limiter so the AI endpoints (which may call a paid API) can't be spammed
+const aiHits = new Map();
+// `max` per minute per user. LLM-backed endpoints are limited tighter than the local duplicate check.
+const aiRateLimit = (bucket, max) => (req, res, next) => {
+  const key = `${bucket}:${req.user.id}`;
+  const now = Date.now();
+  const recent = (aiHits.get(key) || []).filter((t) => now - t < 60000);
+  if (recent.length >= max) {
+    return res.status(429).json({ error: 'Too many AI requests. Please wait a minute.' });
+  }
+  recent.push(now);
+  aiHits.set(key, recent);
+  next();
+};
+
 // Routes
 
 // Health check endpoint
@@ -189,6 +267,7 @@ app.get('/api/health', (req, res) => {
       auth: ['/api/auth/register', '/api/auth/login', '/api/auth/me'],
       issues: ['/api/issues', '/api/issues/my', '/api/issues/:id'],
       voting: ['/api/issues/:id/vote'],
+      ai: ['/api/ai/analyze', '/api/ai/duplicates', '/api/ai/insights'],
       analytics: ['/api/analytics']
     }
   });
@@ -230,10 +309,12 @@ app.post('/api/auth/register', async (req, res) => {
       email: email.toLowerCase(),
       name,
       password: hashedPassword,
+      role: 'citizen',
       createdAt: new Date().toISOString()
     };
 
     db.users.push(user);
+    persist.save('users', user);
 
     // Generate token
     const token = jwt.sign(
@@ -245,11 +326,7 @@ app.post('/api/auth/register', async (req, res) => {
     res.status(201).json({
       message: 'User registered successfully',
       token,
-      user: { 
-        id: user.id, 
-        email: user.email, 
-        name: user.name 
-      }
+      user: publicUser(user)
     });
   } catch (error) {
     console.error('Registration error:', error);
@@ -267,17 +344,22 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(400).json({ error: 'Email and password are required' });
     }
 
+    if (loginLocked(req, email)) {
+      return res.status(429).json({ error: 'Too many failed attempts. Try again in 15 minutes.' });
+    }
+
     // Find user
     const user = db.users.find(u => u.email.toLowerCase() === email.toLowerCase());
     if (!user) {
-      return res.status(400).json({ error: 'Invalid email or password' });
+      return failLogin(req, res, email);
     }
 
     // Check password
     const isValidPassword = await bcrypt.compare(password, user.password);
     if (!isValidPassword) {
-      return res.status(400).json({ error: 'Invalid email or password' });
+      return failLogin(req, res, email);
     }
+    loginFailures.delete(loginKey(req, email));
 
     // Generate token
     const token = jwt.sign(
@@ -289,11 +371,7 @@ app.post('/api/auth/login', async (req, res) => {
     res.json({
       message: 'Login successful',
       token,
-      user: { 
-        id: user.id, 
-        email: user.email, 
-        name: user.name 
-      }
+      user: publicUser(user)
     });
   } catch (error) {
     console.error('Login error:', error);
@@ -309,16 +387,46 @@ app.get('/api/auth/me', authenticateToken, (req, res) => {
   }
   
   res.json({
-    user: { 
-      id: user.id, 
-      email: user.email, 
-      name: user.name 
-    }
+    user: publicUser(user)
   });
 });
 
+// ---------- AI endpoints ----------
+
+// Analyze a draft report: suggested category, priority, summary and cleaner title
+app.post('/api/ai/analyze', authenticateToken, aiRateLimit('analyze', 40), async (req, res) => {
+  const { title = '', description = '', location = '' } = req.body || {};
+  if (`${title} ${description}`.trim().length < 10) {
+    return res.status(400).json({ error: 'Write a little more so the AI has something to analyze' });
+  }
+  const analysis = await ai.analyzeReport({ title, description, location });
+  res.json({ analysis });
+});
+
+// Find already-reported issues similar to a draft (text similarity + GPS proximity)
+app.post('/api/ai/duplicates', authenticateToken, aiRateLimit('dup', 120), (req, res) => {
+  const { title = '', description = '', location = '', category, latitude, longitude } = req.body || {};
+  const duplicates = ai.findDuplicates(
+    {
+      title,
+      description,
+      location,
+      category,
+      latitude: latitude == null || latitude === '' ? null : parseFloat(latitude),
+      longitude: longitude == null || longitude === '' ? null : parseFloat(longitude),
+    },
+    db.issues
+  );
+  res.json({ duplicates });
+});
+
+// Executive summary + most urgent open issues
+app.get('/api/ai/insights', authenticateToken, aiRateLimit('insights', 20), async (req, res) => {
+  res.json({ insights: await ai.generateInsights(db.issues) });
+});
+
 // Create Issue
-app.post('/api/issues', authenticateToken, upload.single('image'), (req, res) => {
+app.post('/api/issues', authenticateToken, upload.single('image'), async (req, res) => {
   try {
     const { title, description, category, location, latitude, longitude } = req.body;
 
@@ -333,9 +441,16 @@ app.post('/api/issues', authenticateToken, upload.single('image'), (req, res) =>
       return res.status(400).json({ error: 'Invalid category' });
     }
 
+    // Don't make the user wait for the LLM: score instantly with the local rules, upload the photo,
+    // and refine the score with the LLM in the background after responding (see below).
+    const analysis = ai.heuristicAnalyze({ title, description, location });
+    const image = req.file ? await imageStore.saveImage(req.file) : { imageUrl: null, imagePublicId: null };
+
     const issue = {
       id: Date.now().toString(),
       userId: req.user.id,
+      urgencyScore: analysis.urgencyScore,
+      aiSummary: analysis.summary,
       title: title.trim(),
       description: description.trim(),
       category,
@@ -343,21 +458,36 @@ app.post('/api/issues', authenticateToken, upload.single('image'), (req, res) =>
       latitude: latitude ? parseFloat(latitude) : null,
       longitude: longitude ? parseFloat(longitude) : null,
       status: 'Pending',
-      imageUrl: req.file ? `/uploads/${req.file.filename}` : null,
+      imageUrl: image.imageUrl,
+      imagePublicId: image.imagePublicId,
+      history: [{ status: 'Pending', event: 'reported', by: null, at: new Date().toISOString(), note: 'Issue reported' }],
       voteCount: 0,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
 
     db.issues.push(issue);
+    persist.save('issues', issue);
 
     // Get user info to include in response
     const user = db.users.find(u => u.id === req.user.id);
 
+    // Background refinement: if an LLM is configured, replace the rule-based score/summary with its answer.
+    if (process.env.GEMINI_API_KEY || process.env.ANTHROPIC_API_KEY) {
+      ai.analyzeReport({ title, description, location })
+        .then((better) => {
+          if (better.source === 'heuristic' || !db.issues.includes(issue)) return; // LLM failed, or issue was deleted meanwhile
+          issue.urgencyScore = better.urgencyScore;
+          issue.aiSummary = better.summary;
+          persist.save('issues', issue);
+        })
+        .catch(() => {});
+    }
+
     res.status(201).json({
       message: 'Issue created successfully',
       issue: {
-        ...issue,
+        ...withPriority(issue, req.user.id),
         userName: user.name,
         userEmail: user.email,
         hasVoted: false,
@@ -394,11 +524,13 @@ app.get('/api/issues', authenticateToken, (req, res) => {
       filteredIssues = filteredIssues.filter(issue => issue.status === status);
     }
 
-    // Search by title (case-insensitive)
+    // Search: every word must appear somewhere in title, description or location
     if (search) {
-      filteredIssues = filteredIssues.filter(issue => 
-        issue.title.toLowerCase().includes(search.toLowerCase())
-      );
+      const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+      filteredIssues = filteredIssues.filter(issue => {
+        const haystack = `${issue.title} ${issue.description} ${issue.location} ${issue.category}`.toLowerCase();
+        return words.every(w => haystack.includes(w));
+      });
     }
 
     // Sort
@@ -406,15 +538,17 @@ app.get('/api/issues', authenticateToken, (req, res) => {
       filteredIssues.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
     } else if (sortBy === 'most-voted') {
       filteredIssues.sort((a, b) => b.voteCount - a.voteCount);
+    } else if (sortBy === 'priority') {
+      filteredIssues.sort((a, b) => ai.priorityScore(b) - ai.priorityScore(a));
     }
 
     // Add user info and vote status to each issue
     const issuesWithDetails = filteredIssues.map(issue => {
       const user = db.users.find(u => u.id === issue.userId);
-      const hasVoted = db.votes.some(v => v.userId === req.user.id && v.issueId === issue.id);
+      const hasVoted = db.votes.some(v => v.userId === req.user.id && v.issueId === issue.id && v.type !== 'dispute');
       
       return {
-        ...issue,
+        ...withPriority(issue, req.user.id),
         userName: user?.name || 'Unknown User',
         userEmail: user?.email || 'unknown@example.com',
         hasVoted,
@@ -450,11 +584,11 @@ app.get('/api/issues/my', authenticateToken, (req, res) => {
 
     // Add vote status and user info
     const issuesWithDetails = userIssues.map(issue => {
-      const hasVoted = db.votes.some(v => v.userId === req.user.id && v.issueId === issue.id);
+      const hasVoted = db.votes.some(v => v.userId === req.user.id && v.issueId === issue.id && v.type !== 'dispute');
       const user = db.users.find(u => u.id === issue.userId);
       
       return {
-        ...issue,
+        ...withPriority(issue, req.user.id),
         hasVoted,
         isOwner: true,
         userName: user?.name || 'Unknown User',
@@ -482,11 +616,11 @@ app.get('/api/issues/:id', authenticateToken, (req, res) => {
     }
 
     const user = db.users.find(u => u.id === issue.userId);
-    const hasVoted = db.votes.some(v => v.userId === req.user.id && v.issueId === issue.id);
+    const hasVoted = db.votes.some(v => v.userId === req.user.id && v.issueId === issue.id && v.type !== 'dispute');
 
     res.json({
       issue: {
-        ...issue,
+        ...withPriority(issue, req.user.id),
         userName: user?.name || 'Unknown User',
         userEmail: user?.email || 'unknown@example.com',
         hasVoted,
@@ -500,7 +634,7 @@ app.get('/api/issues/:id', authenticateToken, (req, res) => {
 });
 
 // Update issue
-app.put('/api/issues/:id', authenticateToken, upload.single('image'), (req, res) => {
+app.put('/api/issues/:id', authenticateToken, upload.single('image'), async (req, res) => {
   try {
     const issue = db.issues.find(i => i.id === req.params.id);
     
@@ -535,17 +669,15 @@ app.put('/api/issues/:id', authenticateToken, upload.single('image'), (req, res)
     
     // Update image if new one is uploaded
     if (req.file) {
-      // Delete old image if exists
-      if (issue.imageUrl) {
-        const oldImagePath = path.join(__dirname, issue.imageUrl);
-        if (fs.existsSync(oldImagePath)) {
-          fs.unlinkSync(oldImagePath);
-        }
-      }
-      issue.imageUrl = `/uploads/${req.file.filename}`;
+      const oldImage = { imageUrl: issue.imageUrl, imagePublicId: issue.imagePublicId };
+      const image = await imageStore.saveImage(req.file);
+      issue.imageUrl = image.imageUrl;
+      issue.imagePublicId = image.imagePublicId;
+      imageStore.deleteImage(oldImage); // remove the replaced image in the background (never throws)
     }
 
     issue.updatedAt = new Date().toISOString();
+    persist.save('issues', issue);
 
     res.json({
       message: 'Issue updated successfully',
@@ -558,7 +690,7 @@ app.put('/api/issues/:id', authenticateToken, upload.single('image'), (req, res)
 });
 
 // Delete issue
-app.delete('/api/issues/:id', authenticateToken, (req, res) => {
+app.delete('/api/issues/:id', authenticateToken, async (req, res) => {
   try {
     const issueIndex = db.issues.findIndex(i => i.id === req.params.id);
     
@@ -578,17 +710,13 @@ app.delete('/api/issues/:id', authenticateToken, (req, res) => {
       return res.status(403).json({ error: 'You can only delete pending issues' });
     }
 
-    // Delete image if exists
-    if (issue.imageUrl) {
-      const imagePath = path.join(__dirname, issue.imageUrl);
-      if (fs.existsSync(imagePath)) {
-        fs.unlinkSync(imagePath);
-      }
-    }
+    imageStore.deleteImage(issue); // background cleanup: the user needn't wait for Cloudinary
 
     // Remove issue and related votes
     db.issues.splice(issueIndex, 1);
     db.votes = db.votes.filter(v => v.issueId !== req.params.id);
+    persist.remove('issues', issue.id);
+    persist.removeWhere('votes', { issueId: issue.id });
 
     res.json({ message: 'Issue deleted successfully' });
   } catch (error) {
@@ -597,45 +725,83 @@ app.delete('/api/issues/:id', authenticateToken, (req, res) => {
   }
 });
 
-// Vote on issue
+// Vote on an issue: type "support" (default) or "dispute" (needs a reason).
+// A user has one vote per issue; sending a different type switches it.
+const applyVoteCounts = (issue, type, delta) => {
+  if (type === 'dispute') issue.disputeCount = Math.max(0, (issue.disputeCount || 0) + delta);
+  else issue.voteCount = Math.max(0, issue.voteCount + delta);
+};
+const voteResponse = (issue, userId) => {
+  const v = withPriority(issue, userId);
+  return {
+    voteCount: v.voteCount, disputeCount: v.disputeCount, myVote: v.myVote, hasVoted: v.hasVoted,
+    needsReview: v.needsReview, disputeReasons: v.disputeReasons, priority: v.priority, priorityScore: v.priorityScore
+  };
+};
+
 app.post('/api/issues/:id/vote', authenticateToken, (req, res) => {
   try {
     const issue = db.issues.find(i => i.id === req.params.id);
-    
-    if (!issue) {
-      return res.status(404).json({ error: 'Issue not found' });
+    if (!issue) return res.status(404).json({ error: 'Issue not found' });
+
+    const type = (req.body && req.body.type) || 'support';
+    if (!['support', 'dispute'].includes(type)) {
+      return res.status(400).json({ error: 'Vote type must be "support" or "dispute"' });
     }
 
-    // Check if already voted
-    const existingVote = db.votes.find(v => 
-      v.userId === req.user.id && v.issueId === req.params.id
-    );
-
-    if (existingVote) {
-      return res.status(400).json({ error: 'You have already voted on this issue' });
+    let reason = null;
+    if (type === 'dispute') {
+      if (issue.userId === req.user.id) {
+        return res.status(403).json({ error: 'You cannot dispute your own report' });
+      }
+      reason = req.body.reason;
+      if (!DISPUTE_REASONS.includes(reason)) {
+        return res.status(400).json({ error: 'Please choose a reason', reasons: DISPUTE_REASONS });
+      }
     }
 
-    // Create vote
-    const vote = {
-      id: Date.now().toString(),
-      userId: req.user.id,
-      issueId: req.params.id,
-      createdAt: new Date().toISOString()
-    };
-
-    db.votes.push(vote);
-    issue.voteCount += 1;
+    const existing = db.votes.find(v => v.userId === req.user.id && v.issueId === issue.id);
+    if (existing) {
+      const existingType = existing.type || 'support';
+      if (existingType === type && (type === 'support' || existing.reason === reason)) {
+        return res.status(400).json({ error: type === 'support' ? 'You have already supported this issue' : 'You have already disputed this issue' });
+      }
+      applyVoteCounts(issue, existingType, -1);
+      existing.type = type;
+      existing.reason = reason;
+      existing.createdAt = new Date().toISOString();
+      persist.save('votes', existing);
+    } else {
+      const vote = { id: Date.now().toString(), userId: req.user.id, issueId: issue.id, type, reason, createdAt: new Date().toISOString() };
+      db.votes.push(vote);
+      persist.save('votes', vote);
+    }
+    applyVoteCounts(issue, type, 1);
     issue.updatedAt = new Date().toISOString();
+    persist.save('issues', issue);
 
-    res.json({
-      message: 'Vote recorded successfully',
-      voteCount: issue.voteCount
-    });
+    res.json({ message: type === 'dispute' ? 'Dispute recorded' : 'Vote recorded successfully', ...voteResponse(issue, req.user.id) });
   } catch (error) {
     console.error('Vote error:', error);
     res.status(500).json({ error: 'Server error while recording vote' });
   }
 });
+
+// Retract your vote (support or dispute)
+app.delete('/api/issues/:id/vote', authenticateToken, (req, res) => {
+  const issue = db.issues.find(i => i.id === req.params.id);
+  if (!issue) return res.status(404).json({ error: 'Issue not found' });
+  const idx = db.votes.findIndex(v => v.userId === req.user.id && v.issueId === issue.id);
+  if (idx === -1) return res.status(400).json({ error: 'You have not voted on this issue' });
+  applyVoteCounts(issue, db.votes[idx].type || 'support', -1);
+  const [removed] = db.votes.splice(idx, 1);
+  persist.remove('votes', removed.id);
+  persist.save('issues', issue);
+  res.json({ message: 'Vote removed', ...voteResponse(issue, req.user.id) });
+});
+
+// List of dispute reasons for the UI
+app.get('/api/dispute-reasons', authenticateToken, (req, res) => res.json({ reasons: DISPUTE_REASONS }));
 
 // Get analytics data
 app.get('/api/analytics', authenticateToken, (req, res) => {
@@ -724,36 +890,81 @@ app.get('/api/analytics', authenticateToken, (req, res) => {
   }
 });
 
-// Update issue status (for testing/demo purposes)
-app.patch('/api/issues/:id/status', authenticateToken, (req, res) => {
+// Update issue status - admins only. Every change is recorded in the issue's history.
+app.patch('/api/issues/:id/status', authenticateToken, requireAdmin, (req, res) => {
   try {
-    const { status } = req.body;
+    const { status, note } = req.body;
     const validStatuses = ['Pending', 'In Progress', 'Resolved'];
-    
+
     if (!status || !validStatuses.includes(status)) {
       return res.status(400).json({ error: 'Invalid status. Must be one of: Pending, In Progress, Resolved' });
     }
 
     const issue = db.issues.find(i => i.id === req.params.id);
-    
     if (!issue) {
       return res.status(404).json({ error: 'Issue not found' });
     }
 
-    // For demo purposes, allow any user to change status
-    // In production, this would be restricted to admins or the issue owner
-    
+    if (issue.status !== status) {
+      issue.history = [...historyOf(issue), {
+        status, event: 'status', by: req.adminUser.name, at: new Date().toISOString(),
+        note: typeof note === 'string' ? note.trim().slice(0, 200) : ''
+      }];
+    }
     issue.status = status;
     issue.updatedAt = new Date().toISOString();
+    persist.save('issues', issue);
 
-    res.json({
-      message: 'Status updated successfully',
-      issue
-    });
+    res.json({ message: 'Status updated successfully', issue: withPriority(issue, req.user.id) });
   } catch (error) {
     console.error('Update status error:', error);
     res.status(500).json({ error: 'Server error while updating status' });
   }
+});
+
+// ---------- Admin: moderation ----------
+
+// Disputed reports waiting for a human decision (flagged "under review" first)
+app.get('/api/admin/review-queue', authenticateToken, requireAdmin, (req, res) => {
+  const queue = db.issues
+    .filter(i => (i.disputeCount || 0) > 0)
+    .map(i => {
+      const reporter = db.users.find(u => u.id === i.userId);
+      return { ...withPriority(i, req.user.id), reporterName: reporter?.name || 'Unknown', reporterEmail: reporter?.email || '' };
+    })
+    .sort((a, b) => (b.needsReview - a.needsReview) || (b.disputeCount - a.disputeCount));
+  res.json({ issues: queue, totalCount: queue.length });
+});
+
+// Decision: the report is fine - clear the disputes
+app.post('/api/admin/issues/:id/dismiss-disputes', authenticateToken, requireAdmin, (req, res) => {
+  const issue = db.issues.find(i => i.id === req.params.id);
+  if (!issue) return res.status(404).json({ error: 'Issue not found' });
+
+  db.votes = db.votes.filter(v => !(v.issueId === issue.id && v.type === 'dispute'));
+  persist.removeWhere('votes', { issueId: issue.id, type: 'dispute' });
+  issue.disputeCount = 0;
+  issue.history = [...historyOf(issue), {
+    status: issue.status, event: 'review', by: req.adminUser.name, at: new Date().toISOString(),
+    note: 'Disputes reviewed - report kept'
+  }];
+  issue.updatedAt = new Date().toISOString();
+  persist.save('issues', issue);
+  res.json({ message: 'Disputes cleared', issue: withPriority(issue, req.user.id) });
+});
+
+// Decision: the report is spam/fake - remove it (any status)
+app.delete('/api/admin/issues/:id', authenticateToken, requireAdmin, async (req, res) => {
+  const idx = db.issues.findIndex(i => i.id === req.params.id);
+  if (idx === -1) return res.status(404).json({ error: 'Issue not found' });
+  const issue = db.issues[idx];
+
+  imageStore.deleteImage(issue); // background cleanup
+  db.issues.splice(idx, 1);
+  db.votes = db.votes.filter(v => v.issueId !== issue.id);
+  persist.remove('issues', issue.id);
+  persist.removeWhere('votes', { issueId: issue.id });
+  res.json({ message: 'Issue removed' });
 });
 
 // Error handling middleware
@@ -769,25 +980,70 @@ app.use((error, req, res, next) => {
 });
 
 // Start server
-app.listen(PORT, () => {
-  console.log(`
-  ╔═══════════════════════════════════════════════════════╗
-  ║           CivicSync Backend Server Started            ║
-  ╠═══════════════════════════════════════════════════════╣
-  ║  Server running on: http://localhost:${PORT}            ║
-  ║  Health check: http://localhost:${PORT}/api/health     ║
-  ╠═══════════════════════════════════════════════════════╣
-  ║  Sample Login Credentials:                            ║
-  ║  Email: john@example.com | Password: password123      ║
-  ║  Email: jane@example.com | Password: password123      ║
-  ╚═══════════════════════════════════════════════════════╝
-  `);
-});
+let server;
+
+// Make sure at least one admin exists (created from ADMIN_EMAIL / ADMIN_PASSWORD, with safe-for-demo defaults)
+function ensureAdmin() {
+  if (db.users.some(u => u.role === 'admin')) return;
+  const email = (process.env.ADMIN_EMAIL || 'admin@civicsync.com').toLowerCase();
+  const existing = db.users.find(u => u.email === email);
+  if (existing) {
+    existing.role = 'admin';
+    persist.save('users', existing);
+    return;
+  }
+  const admin = {
+    id: 'admin-' + Date.now(),
+    email,
+    name: 'Admin',
+    role: 'admin',
+    password: bcrypt.hashSync(process.env.ADMIN_PASSWORD || 'admin12345', 10),
+    createdAt: new Date().toISOString()
+  };
+  db.users.push(admin);
+  persist.save('users', admin);
+  console.log(`Created admin account: ${email}` + (process.env.ADMIN_PASSWORD ? '' : ' (default password - set ADMIN_PASSWORD)'));
+}
+
+// Connect to MongoDB (if MONGODB_URI is set) and load data, then start listening.
+async function start() {
+  try {
+    const usingMongo = await persist.init(db, initializeSampleData);
+    console.log(`Database: ${usingMongo ? 'MongoDB' : 'in-memory (resets on restart)'}`);
+  } catch (err) {
+    console.error('Could not connect to MongoDB:', err.message);
+    console.error('Check MONGODB_URI in backend/.env, the database user password, and Atlas Network Access.');
+    process.exit(1);
+  }
+  ensureAdmin();
+  server = app.listen(PORT, () => {
+    console.log(`Image storage: ${imageStore.useCloud ? 'Cloudinary' : 'local disk (./uploads)'} | AI: ${process.env.GEMINI_API_KEY ? 'Gemini' : process.env.ANTHROPIC_API_KEY ? 'Claude' : 'built-in rules'}`);
+    console.log(`
+    ╔═══════════════════════════════════════════════════════╗
+    ║           CivicSync Backend Server Started            ║
+    ╠═══════════════════════════════════════════════════════╣
+    ║  Server running on: http://localhost:${PORT}            ║
+    ║  Health check: http://localhost:${PORT}/api/health     ║
+    ╠═══════════════════════════════════════════════════════╣
+    ║  Sample Login Credentials:                            ║
+    ║  Email: john@example.com | Password: password123      ║
+    ║  Email: jane@example.com | Password: password123      ║
+    ╚═══════════════════════════════════════════════════════╝
+    `);
+  });
+}
+
+if (require.main === module) start();
 
 // Graceful shutdown
 process.on('SIGTERM', () => {
   console.log('SIGTERM signal received: closing HTTP server');
-  app.close(() => {
+  if (!server) return process.exit(0);
+  server.close(async () => {
+    await persist.close();
     console.log('HTTP server closed');
   });
 });
+
+// Exported for tests (supertest) - importing this file does not start the server
+module.exports = { app, db, initializeSampleData, ensureAdmin };
