@@ -31,6 +31,8 @@ export default function IssueFeed({ user, showNotification }) {
 
   useEffect(() => {
     fetchIssues();
+    // fetchIssues is recreated every render; re-fetch only when filters or page change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filters, pagination.currentPage]);
 
   const fetchIssues = async () => {

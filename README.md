@@ -43,7 +43,7 @@ cd frontend && npm install && npm start                             # UI on http
 - `frontend/.env`: `PORT=4000` and `REACT_APP_API_URL=http://localhost:5001/api` (match your backend port). On macOS port 5000 is taken by AirPlay Receiver, so use `PORT=5001` in `backend/.env`.
 - Every key in `backend/.env` is optional. Without them: in-memory data, local image storage, built-in AI rules.
 
-**Demo accounts:** citizen `john@example.com` / `password123`; admin `admin@civicsync.com` / `admin12345` (set `ADMIN_EMAIL` / `ADMIN_PASSWORD` for any real deployment).
+**Demo accounts:** citizen `john@example.com` / `password123`; admin `admin@civicsync.com` / `admin12345` (both offered as one-click buttons on the login page; hide the admin button with `REACT_APP_HIDE_DEMO_ADMIN=true`). The admin is created on first start from `ADMIN_EMAIL` / `ADMIN_PASSWORD`. To create your own private admin: `cd backend && npm run set-admin -- you@email.com 'a-strong-password'`.
 
 ## Environment variables (backend)
 

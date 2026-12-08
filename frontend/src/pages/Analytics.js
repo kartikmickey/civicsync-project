@@ -3,7 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { FileText, Vote, User, TrendingUp } from 'lucide-react';
 import { 
   LineChart, Line, BarChart, Bar, PieChart, Pie, Cell, 
-  XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer 
+  XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer 
 } from 'recharts';
 import { analyticsAPI } from '../utils/api';
 import { COLORS } from '../utils/constants';

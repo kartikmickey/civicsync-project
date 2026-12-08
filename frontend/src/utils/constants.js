@@ -29,5 +29,13 @@ export const DISPUTE_REASONS = ['Not a real issue', 'Already fixed', 'Duplicate 
 // Cloudinary returns full https URLs; local-disk mode returns "/uploads/..." paths
 export const imageSrc = (url) => (!url ? null : /^https?:\/\//.test(url) ? url : `${FILE_BASE}${url}`);
 
-// Demo admin account (created by the backend on first start; change via ADMIN_EMAIL / ADMIN_PASSWORD)
-export const DEMO_ADMIN = { email: 'admin@civicsync.com', password: 'admin12345' };
+// Demo admin login button on the login page (handy for reviewers / interviewers).
+// Defaults to the seeded demo admin. Override with REACT_APP_DEMO_ADMIN_EMAIL / _PASSWORD,
+// or hide it entirely with REACT_APP_HIDE_DEMO_ADMIN=true.
+export const DEMO_ADMIN =
+  process.env.REACT_APP_HIDE_DEMO_ADMIN === 'true'
+    ? null
+    : {
+        email: process.env.REACT_APP_DEMO_ADMIN_EMAIL || 'admin@civicsync.com',
+        password: process.env.REACT_APP_DEMO_ADMIN_PASSWORD || 'admin12345',
+      };

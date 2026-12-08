@@ -1,6 +1,6 @@
 // components/issues/IssueCard.js
 import React from "react";
-import { User, Calendar, MapPin, Vote, Camera, Eye } from "lucide-react";
+import { User, Calendar, MapPin, Camera, Eye } from "lucide-react";
 import PriorityBadge from "../common/PriorityBadge";
 import VoteBar from "./VoteBar";
 import ReviewBanner from "./ReviewBanner";

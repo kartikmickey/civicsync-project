@@ -19,6 +19,7 @@ export default function MyIssues({ user, showNotification }) {
 
   useEffect(() => {
     fetchMyIssues();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const fetchMyIssues = async () => {

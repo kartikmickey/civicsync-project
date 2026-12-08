@@ -52,6 +52,7 @@ function AuthPage({ onLogin }) {
   };
 
   const fillAdminCredentials = () => {
+    if (!DEMO_ADMIN) return;
     setFormData({ ...DEMO_ADMIN, name: "" });
     setIsLogin(true);
   };
@@ -95,12 +96,14 @@ function AuthPage({ onLogin }) {
                 >
                   Use Demo Account
                 </button>
-                <button
-                  onClick={fillAdminCredentials}
-                  className="mt-2 ml-2 text-xs bg-purple-600 text-white px-3 py-1 rounded hover:bg-purple-700 transition"
-                >
-                  Use Demo Admin
-                </button>
+                {DEMO_ADMIN && (
+                  <button
+                    onClick={fillAdminCredentials}
+                    className="mt-2 ml-2 text-xs bg-purple-600 text-white px-3 py-1 rounded hover:bg-purple-700 transition"
+                  >
+                    Use Demo Admin
+                  </button>
+                )}
               </div>
               <button
                 onClick={() => setShowDemo(false)}

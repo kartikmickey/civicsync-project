@@ -4,7 +4,6 @@ import {
   User,
   Calendar,
   MapPin,
-  Vote,
   XCircle,
   Clock,
   CheckCircle,
